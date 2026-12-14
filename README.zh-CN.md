@@ -1,4 +1,4 @@
-[English](README.md) | [简体中文](README.zh-CN.md)
+-US [English](README.md) | [简体中文](README.zh-CN.md)
 
 # Sleep Environment Detector (睡眠环境监测器)
 
