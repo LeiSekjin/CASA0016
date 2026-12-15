@@ -9,9 +9,7 @@ const uint8_t BUTTON_PIN = A3;
 
 // Tune these for the room after observing BH1750 readings.
 const float DARK_THRESHOLD_LUX = 50.0;
-const float BRIGHT_THRESHOLD_LUX = 50.0;
 const unsigned long DARK_CONFIRM_MS = 10000UL;
-const unsigned long BRIGHT_CONFIRM_MS = 10000UL;
 
 // Sound sampling window; the result is a relative sound level, not dB.
 const unsigned long SOUND_WINDOW_MS = 1000UL;
@@ -20,6 +18,7 @@ const unsigned long LIGHT_POLL_MS = 1000UL;
 const unsigned long BUTTON_DEBOUNCE_MS = 40UL;
 const unsigned long DISPLAY_TIMEOUT_MS = 30000UL;
 const unsigned long BUTTON_HOLD_MS = 5000UL;
+const unsigned long PREVIOUS_RESULT_TIMEOUT_MS = 10000UL;
 
 BH1750 lightMeter;
 SensirionI2cScd30 scd30;
@@ -58,7 +57,6 @@ bool stableButtonState = LOW;
 unsigned long buttonChangedAt = 0;
 
 unsigned long darkSince = 0;
-unsigned long brightSince = 0;
 unsigned long sessionStartedAt = 0;
 unsigned long lastLightPoll = 0;
 unsigned long lastSensorPoll = 0;
@@ -68,6 +66,7 @@ unsigned long lastButtonAction = 0;
 bool displayAwake = false;
 bool thresholdHoldActive = false;
 unsigned long thresholdHoldSince = 0;
+bool previewPreviousSummary = false;
 
 void writeLCDLine(uint8_t row, String text) {
   while (text.length() < 16) text += ' ';
@@ -89,13 +88,13 @@ void resetSession() {
   micDeviationSum = 0;
   micSamples = 0;
   displayPage = 0;
+  previewPreviousSummary = false;
 }
 
 void beginSession() {
   resetSession();
   sessionStartedAt = millis();
   state = MONITORING;
-  brightSince = 0;
   Serial.println(F("Night monitoring started"));
   lcd.setRGB(0, 40, 180);
   showMessage("Monitoring", "Collecting data");
@@ -114,17 +113,18 @@ bool darkThresholdQualified(unsigned long now) {
          darkSince != 0 && now - darkSince >= DARK_CONFIRM_MS;
 }
 
-bool brightThresholdQualified(unsigned long now) {
-  return state == MONITORING && brightSince != 0 &&
-         now - brightSince >= BRIGHT_CONFIRM_MS;
+bool thresholdActionPending(unsigned long now) {
+  return darkThresholdQualified(now);
 }
 
-bool thresholdActionPending(unsigned long now) {
-  return darkThresholdQualified(now) || brightThresholdQualified(now);
+bool hasPreviousSummary() {
+  return co2Count || tempCount || humidityCount || noiseCount;
 }
 
 void processThresholdButton(unsigned long now) {
-  bool qualified = thresholdActionPending(now);
+  // Start still requires sustained darkness. Stop can be requested at any time
+  // during monitoring by holding the button for BUTTON_HOLD_MS.
+  bool qualified = state == MONITORING || darkThresholdQualified(now);
   bool isHeld = digitalRead(BUTTON_PIN) == HIGH && stableButtonState == HIGH;
 
   if (!qualified || !isHeld) {
@@ -144,8 +144,8 @@ void processThresholdButton(unsigned long now) {
   if (now - thresholdHoldSince >= BUTTON_HOLD_MS) {
     thresholdHoldActive = false;
     thresholdHoldSince = 0;
-    if (darkThresholdQualified(now)) beginSession();
-    else if (brightThresholdQualified(now)) endSession();
+    if (state == MONITORING) endSession();
+    else if (darkThresholdQualified(now)) beginSession();
   }
 }
 
@@ -162,16 +162,25 @@ void checkButton() {
     stableButtonState = reading;
     if (stableButtonState == HIGH) {
       lastButtonAction = millis();
+      bool inDarkWait = state != MONITORING && darkSince != 0;
       if (!displayAwake) {
         displayAwake = true;
         lcd.setRGB(0, 80, 180);
         Serial.println(F("Display awake"));
+      }
+
+      if (inDarkWait && hasPreviousSummary()) {
+        bool alreadyPreviewing = previewPreviousSummary;
+        previewPreviousSummary = true;
+        displayPage = alreadyPreviewing ? (displayPage + 1) % 4 : 0;
+        Serial.println(F("Previewing previous session summary"));
       } else if (!thresholdActionPending(millis())) {
         displayPage = (displayPage + 1) % 4;
         Serial.print(F("Display page: "));
         Serial.println(displayPage + 1);
       }
-      if (!thresholdActionPending(millis())) updateLCD();
+      if (inDarkWait && hasPreviousSummary()) updateLCD();
+      else if (!thresholdActionPending(millis())) updateLCD();
     }
   }
 }
@@ -191,14 +200,6 @@ void readLightAndUpdateState(unsigned long now) {
       if (darkSince == 0) darkSince = now;
     } else {
       darkSince = 0;
-      thresholdHoldActive = false;
-      thresholdHoldSince = 0;
-    }
-  } else if (state == MONITORING) {
-    if (lux >= BRIGHT_THRESHOLD_LUX) {
-      if (brightSince == 0) brightSince = now;
-    } else {
-      brightSince = 0;
       thresholdHoldActive = false;
       thresholdHoldSince = 0;
     }
@@ -277,25 +278,26 @@ String averageText(double sum, unsigned long count, uint8_t decimals,
 void updateLCD() {
   String label;
   String value;
+  bool showSessionAverage = state == SHOWING_SUMMARY || previewPreviousSummary;
 
   if (displayPage == 0) {
     label = "CO2 average";
-    value = state == SHOWING_SUMMARY
+    value = showSessionAverage
                 ? averageText(co2Sum, co2Count, 0, " ppm")
                 : (isnan(co2ppm) ? String("Waiting...") : String(co2ppm, 0) + " ppm now");
   } else if (displayPage == 1) {
     label = "Temp average";
-    value = state == SHOWING_SUMMARY
+    value = showSessionAverage
                 ? averageText(tempSum, tempCount, 1, " C")
                 : (isnan(temperatureC) ? String("Waiting...") : String(temperatureC, 1) + " C now");
   } else if (displayPage == 2) {
     label = "Humidity avg";
-    value = state == SHOWING_SUMMARY
+    value = showSessionAverage
                 ? averageText(humiditySum, humidityCount, 1, " %")
                 : (isnan(humidityRH) ? String("Waiting...") : String(humidityRH, 1) + " % now");
   } else {
     label = "Noise avg (rel)";
-    value = state == SHOWING_SUMMARY
+    value = showSessionAverage
                 ? averageText(noiseSum, noiseCount, 2, " ADC")
                 : (isnan(currentNoiseLevel) ? String("Waiting...") : String(currentNoiseLevel, 2) + " ADC now");
   }
@@ -332,7 +334,7 @@ void setup() {
     state = WAITING_FOR_DARK;
     showMessage("Waiting for", "darkness...");
   }
-  Serial.println(F("Dark start and bright stop use separate thresholds."));
+  Serial.println(F("Start requires sustained darkness plus a 5-second hold; stop requires a 5-second hold."));
 }
 
 void loop() {
@@ -349,6 +351,11 @@ void loop() {
 
   if (now - lastLcdUpdate >= 500) {
     lastLcdUpdate = now;
+    if (previewPreviousSummary &&
+        now - lastButtonAction >= PREVIOUS_RESULT_TIMEOUT_MS) {
+      previewPreviousSummary = false;
+    }
+
     if (displayAwake && now - lastButtonAction >= DISPLAY_TIMEOUT_MS) {
       displayAwake = false;
       lcd.setRGB(0, 0, 0);
@@ -359,12 +366,12 @@ void loop() {
       if (thresholdHoldActive) {
         lcd.setRGB(255, 180, 0);
         showMessage("Hold the button", "for 5s");
+      } else if (previewPreviousSummary && state != MONITORING) {
+        lcd.setRGB(0, 160, 30);
+        updateLCD();
       } else if (state != MONITORING && darkSince != 0) {
         lcd.setRGB(255, 180, 0);
         showMessage("Waiting to start", "Darkness held...");
-      } else if (state == MONITORING && brightSince != 0) {
-        lcd.setRGB(255, 180, 0);
-        showMessage("Draw to a close", "Bright held...");
       } else if (state == WAITING_FOR_DARK) {
         lcd.setRGB(0, 80, 180);
         if (isnan(lux)) showMessage("Waiting for", "light reading");
