@@ -4,6 +4,8 @@
 
 An Arduino-based sleep environment monitor that detects nighttime automatically via ambient light, collects and averages CO₂, temperature, humidity, and noise data during sleep, and displays a summary of averages when the session ends.
 
+**This project is for academic research purposes only. It does not constitute any medical advice and is not a medical device. Users are advised to strictly follow medical advice.**
+
 ## Features
 
 - **Automatic start/stop**: After light stays below the threshold for 10 seconds, hold the button for 5 seconds to confirm starting monitoring; after light stays above the threshold for 10 seconds, hold the button for 5 seconds to confirm ending it.
