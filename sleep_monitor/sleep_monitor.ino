@@ -17,6 +17,7 @@ const unsigned long SENSOR_POLL_MS = 500UL;
 const unsigned long LIGHT_POLL_MS = 1000UL;
 const unsigned long BUTTON_DEBOUNCE_MS = 40UL;
 const unsigned long DISPLAY_TIMEOUT_MS = 30000UL;
+const unsigned long INFO_SWITCH_MS = 3000UL;
 const unsigned long BUTTON_HOLD_MS = 5000UL;
 const unsigned long PREVIOUS_RESULT_TIMEOUT_MS = 10000UL;
 
@@ -103,6 +104,7 @@ void beginSession() {
 void endSession() {
   state = SHOWING_SUMMARY;
   darkSince = 0;
+  lastButtonAction = millis();
   Serial.println(F("Night monitoring ended; summary ready"));
   lcd.setRGB(0, 160, 30);
   updateLCD();
@@ -279,22 +281,42 @@ void updateLCD() {
   String label;
   String value;
   bool showSessionAverage = state == SHOWING_SUMMARY || previewPreviousSummary;
+  // After 3 seconds without a button action, alternate between the measured
+  // result and its reference range every 3 seconds. Noise has no calibrated
+  // recommendation because the microphone value is relative ADC data.
+  bool showRecommendation = displayPage < 3 &&
+      (((millis() - lastButtonAction) / INFO_SWITCH_MS) % 2 == 1);
 
   if (displayPage == 0) {
-    label = "CO2 average";
-    value = showSessionAverage
-                ? averageText(co2Sum, co2Count, 0, " ppm")
-                : (isnan(co2ppm) ? String("Waiting...") : String(co2ppm, 0) + " ppm now");
+    if (showRecommendation) {
+      label = "CO2 recommend";
+      value = "Under 1000 ppm";
+    } else {
+      label = "CO2 average";
+      value = showSessionAverage
+                  ? averageText(co2Sum, co2Count, 0, " ppm")
+                  : (isnan(co2ppm) ? String("Waiting...") : String(co2ppm, 0) + " ppm now");
+    }
   } else if (displayPage == 1) {
-    label = "Temp average";
-    value = showSessionAverage
-                ? averageText(tempSum, tempCount, 1, " C")
-                : (isnan(temperatureC) ? String("Waiting...") : String(temperatureC, 1) + " C now");
+    if (showRecommendation) {
+      label = "Temp recommend";
+      value = "18-20 C";
+    } else {
+      label = "Temp average";
+      value = showSessionAverage
+                  ? averageText(tempSum, tempCount, 1, " C")
+                  : (isnan(temperatureC) ? String("Waiting...") : String(temperatureC, 1) + " C now");
+    }
   } else if (displayPage == 2) {
-    label = "Humidity avg";
-    value = showSessionAverage
-                ? averageText(humiditySum, humidityCount, 1, " %")
-                : (isnan(humidityRH) ? String("Waiting...") : String(humidityRH, 1) + " % now");
+    if (showRecommendation) {
+      label = "RH recommend";
+      value = "40-60 %";
+    } else {
+      label = "Humidity avg";
+      value = showSessionAverage
+                  ? averageText(humiditySum, humidityCount, 1, " %")
+                  : (isnan(humidityRH) ? String("Waiting...") : String(humidityRH, 1) + " % now");
+    }
   } else {
     label = "Noise avg (rel)";
     value = showSessionAverage
